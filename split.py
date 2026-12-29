@@ -143,6 +143,8 @@ def split(scan, out, books="books", hand=()):
 
 
 def report(result, books="books"):
+    placed = sum(p["scan"] is not None for pages in result["books"].values() for p in pages)
+    print(f"스캔 {placed + sum(len(result[k]) for k in ('review', 'blank', 'dropped'))}쪽")
     for book, pages in result["books"].items():
         names = lambda state: ", ".join(str(p["page"]) for p in pages if p["state"] == state)
         print(f"{book}: {sum(p['state'] == 'found' for p in pages)}/{len(pages)}쪽"

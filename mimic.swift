@@ -1,5 +1,5 @@
 // 번호를 찍은 PDF를 종이로 뽑아 스캔한 것처럼 망가뜨린다(시험용. 실제 스캔이 아니다).
-//   mimic 주문.json 나갈.pdf     주문은 쪽의 목록이고 빠진 값은 아래 기본값이다
+//   mimic 주문.json 나갈.pdf [암호]     주문은 쪽의 목록이고 빠진 값은 아래 기본값이다. 암호를 주면 잠근 PDF가 된다
 //   src·page 원본과 쪽, num 그 쪽의 번호(번호를 망가뜨릴 때), dpi, tilt 기울기(도), flip 거꾸로, dy 위아래로 밀림(mm), blur 흐림, dark·pale 어둡거나 옅음,
 //   stain 얼룩, blank 빈 뒷면(앞면이 옅게 비침), [위, 아래] 번호마다 0/1: scribble 낙서, cut 바깥쪽이 잘림, half 숫자의 절반이 없음, erase 지움
 //   through 빈 뒷면에 앞면이 비치는 세기, bare 원본을 그리지 않음, put 더 얹을 글 [{text, x, y, size, gray, turn}]
@@ -19,7 +19,7 @@ struct Job: Decodable { var src = "", page = 1, num = "", dpi = 200.0, tilt = 0.
     bare = try c.decodeIfPresent(Bool.self, forKey: .bare) ?? false; through = try c.decodeIfPresent(Double.self, forKey: .through) ?? 0.06; erase = try c.decodeIfPresent([Int].self, forKey: .erase) ?? [0, 0]; put = try c.decodeIfPresent([Put].self, forKey: .put) ?? [] } }
 let a = CommandLine.arguments, jobs = try! JSONDecoder().decode([Job].self, from: Data(contentsOf: URL(fileURLWithPath: a[1])))
 var docs: [String: PDFDocument] = [:]; let A4 = CGRect(x: 0, y: 0, width: 595.276, height: 841.89), mm: CGFloat = 72 / 25.4
-var box = A4; let out = CGContext(URL(fileURLWithPath: a[2]) as CFURL, mediaBox: &box, nil)!, ci = CIContext()
+var box = A4; let lock = a.count > 3 ? [kCGPDFContextUserPassword: a[3], kCGPDFContextOwnerPassword: a[3]] as CFDictionary : nil, out = CGContext(URL(fileURLWithPath: a[2]) as CFURL, mediaBox: &box, lock)!, ci = CIContext()
 for J in jobs { autoreleasepool {
   var g = R(s: J.seed &* 7919 &+ 13); let k = CGFloat(J.dpi / 72), w = Int(A4.width * k), h = Int(A4.height * k)
   let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)!

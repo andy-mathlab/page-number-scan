@@ -11,5 +11,6 @@ guard CommandLine.arguments.count == 2, let j = try? Data(contentsOf: URL(fileUR
 for f in order.files {
   let o = PDFDocument()
   for p in f.pages { let q = d.page(at: p.n - 1)!.copy() as! PDFPage; q.rotation += p.rot; o.insert(q, at: o.pageCount) }
-  if !o.write(to: URL(fileURLWithPath: f.file)) { fail("못 썼다") }
+  // PDFDocument.write는 디스크가 차서 쓰다 말아도 성공이라고 한다. 다 만든 것을 한 번에 써야 실패를 알고, 쓰다 만 파일도 남지 않는다
+  guard let b = o.dataRepresentation(), (try? b.write(to: URL(fileURLWithPath: f.file), options: .atomic)) != nil else { fail("못 썼다") }
 }

@@ -5,7 +5,9 @@ import hashlib
 import io
 import json
 import os
+import resource
 import shutil
+import signal
 import subprocess
 import tempfile
 import unittest
@@ -39,11 +41,17 @@ def put(text, x, y, **how):
     return dict(text=text, x=x, y=y, **how)
 
 
-def mimic(file, sheets):
+def mimic(file, sheets, *password):
     with open(file + ".json", "w") as f:
         json.dump(sheets, f)
-    run("mimic", file + ".json", file)
+    run("mimic", file + ".json", file, *password)
     return file
+
+
+def full_disk():
+    """디스크가 찬 것과 똑같이 20KB를 넘는 쓰기가 오류를 낸다. 1MB짜리 진짜 디스크에서도 같은 것을 보았다"""
+    signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (20000, resource.getrlimit(resource.RLIMIT_FSIZE)[1]))
 
 
 class Mixed(unittest.TestCase):
@@ -222,6 +230,32 @@ class Mixed(unittest.TestCase):
         with contextlib.redirect_stdout(text):
             report(split(mimic(f"{self.tmp}/one.pdf", [sheet(self.books, "482135", 2)]), f"{self.tmp}/out5", self.books), self.books)
         self.assertIn("한 쪽도 없는 책: 517204", text.getvalue())
+
+    def test_첫_줄에_스캔이_모두_몇_쪽인지_말한다(self):
+        text = io.StringIO()
+        with contextlib.redirect_stdout(text):
+            report(self.result, self.books)
+        self.assertEqual(text.getvalue().split("\n")[0], "스캔 10쪽")
+
+    def test_디스크가_차서_못_쓰면_멈추고_쓰다_만_PDF를_남기지_않는다(self):
+        """PDFKit과 CGContext는 쓰다 말아도 성공이라고 한다. 그대로 두면 쪽이 하얗게 빈 책이 된다"""
+        with open(f"{self.tmp}/full.json", "w") as f:
+            json.dump(dict(src=self.scan, files=[dict(file=f"{self.tmp}/full_split.pdf", pages=[dict(n=2, rot=0)])]), f)
+        numbers = "".join(page_number("482135", n) + "\n" for n in range(1, 100))
+        for tool, args, out in (("splitnum", [f"{self.tmp}/full.json"], "full_split.pdf"), ("stampnum", [f"{self.tmp}/482135_원본.pdf", f"{self.tmp}/full_stamp.pdf"], "full_stamp.pdf")):
+            with self.subTest(tool):
+                r = subprocess.run([f"{HERE}/{tool}", *args], input=numbers, capture_output=True, text=True, preexec_fn=full_disk)
+                self.assertEqual((r.returncode, r.stdout.strip()), (2, "못 썼다"))
+                self.assertFalse(os.path.exists(f"{self.tmp}/{out}"))
+
+    def test_암호로_잠긴_PDF는_까닭을_말하고_멈춘다(self):
+        """잠긴 PDF도 열리기는 하고 쪽이 하얗게 보여, 모두 빈 쪽으로 끝났다"""
+        locked = mimic(f"{self.tmp}/locked.pdf", [sheet(self.books, "482135", n) for n in (2, 3)], "1234")
+        with self.assertRaisesRegex(SystemExit, "암호"):
+            split(locked, f"{self.tmp}/locked", self.books)
+        with self.assertRaisesRegex(SystemExit, "암호"):
+            stamp(locked, "600000", f"{self.tmp}/locked_books")
+        self.assertFalse(os.path.exists(f"{self.tmp}/locked") or os.path.exists(f"{self.tmp}/locked_books/600000.pdf"))
 
 
 if __name__ == "__main__":

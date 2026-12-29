@@ -23,6 +23,7 @@ if a.count > listAt { guard let t = try? String(contentsOfFile: a[listAt], encod
 func known(_ s: String) -> [(n: String, at: Range<String.Index>)] { numbers(s).filter { issued?.contains($0.n) ?? true } }
 if textMode { while let l = readLine() { print(known(l).first?.n ?? "-") }; exit(0) }
 guard let d = PDFDocument(url: URL(fileURLWithPath: a[0])) else { fail("스캔을 못 연다") }
+guard !d.isLocked else { fail("암호로 잠긴 PDF라 멈춤. 암호를 풀어 새로 저장한 것으로 다시 한다") }   // 잠긴 PDF도 열리기는 하고, 쪽이 모두 하얗게 보인다
 
 let W = 2480   // A4 가로를 300dpi로
 // 위아래에서 잘라 읽는 자리(왼쪽, 너비, 높이 mm). 글자 읽기는 한 그림의 방향을 하나로 정해 버려, 다른 글과 반대로 놓인 번호를 띠째로는 놓치는 일이 있다.
