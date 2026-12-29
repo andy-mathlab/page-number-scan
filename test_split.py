@@ -1,14 +1,17 @@
 """가짜 책 두 권을 만들어 찍고, 스캔한 것처럼 망가뜨려 섞은 뒤 가른다.  make test"""
 import contextlib
+import copy
+import hashlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
 
 from number import page_number
-from split import report, split
+from split import check_places, report, split
 from stamp import stamp
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -29,6 +32,11 @@ def make_books(folder, books):
 def sheet(books, book, page, **how):
     """흉내 낼 종이 한 쪽. how는 mimic.swift의 값"""
     return dict(src=f"{books}/{book}.pdf", page=page, num=page_number(book, page) if page > 1 else "", seed=page, **how)
+
+
+def put(text, x, y, **how):
+    """종이에 더 얹을 글. 글의 왼쪽 가운데가 왼쪽에서 x, 위에서 y(mm)"""
+    return dict(text=text, x=x, y=y, **how)
 
 
 def mimic(file, sheets):
@@ -70,13 +78,105 @@ class Mixed(unittest.TestCase):
         self.assertEqual(self.result["blank"], [5])
         self.assertEqual(self.truth("review"), [None, "482135-03", "482135-03", "482135-08"])
 
-    def test_두_구석의_번호가_다르면_넘긴다(self):
-        d = tempfile.mkdtemp()
-        run("fakebook", "make", "482135", "2", f"{d}/a.pdf")
-        two = "\n" + page_number("482135", 2) + "   " + page_number("517204", 4)   # 목록에 있는 두 번호가 한 쪽에 함께 보이게 찍는다
-        subprocess.run([f"{HERE}/stampnum", f"{d}/a.pdf", f"{d}/b.pdf"], input=two, text=True, capture_output=True, check=True)
-        result = split(mimic(f"{d}/s.pdf", [dict(src=f"{d}/b.pdf", page=2)]), f"{d}/out", self.books)
-        self.assertEqual([(r["why"], r["numbers"]) for r in result["review"]], [("두 구석의 번호가 다름", [page_number("482135", 2), page_number("517204", 4)])])
+    def once(self, name, sheets, hand=(), books=None):
+        """새로 흉내 낸 스캔 하나를 가른다"""
+        return split(mimic(f"{self.tmp}/{name}.pdf", sheets), f"{self.tmp}/{name}", books or self.books, hand)
+
+    def reasons(self, result):
+        return [(r["scan"], r["why"]) for r in result["review"]]
+
+    def test_위아래_번호나_방향이_다르면_넘긴다(self):
+        mine, other = page_number("482135", 4), page_number("517204", 4)
+        result = self.once("corners", [
+            sheet(self.books, "482135", 4, erase=[0, 1], put=[put(other, 18, 289)]),
+            sheet(self.books, "482135", 4, erase=[0, 1], put=[put(other, 160, 289, turn=True)]),
+            sheet(self.books, "482135", 4, erase=[0, 1], put=[put(mine, 160, 289, turn=True)])])
+        self.assertEqual(self.reasons(result), [(1, "두 번호가 다름"), (2, "두 번호가 다름"), (3, "위아래의 방향이 다름")])
+        self.assertEqual((result["books"], result["review"][0]["numbers"]), ({}, [mine, other]))
+
+    def test_구석이_아닌_곳의_번호는_받지_않는다(self):
+        other = page_number("517204", 4)
+        result = self.once("stray", [
+            sheet(self.books, "482135", 4, erase=[1, 1], put=[put(other, 90, 22)]),
+            sheet(self.books, "482135", 6, erase=[1, 1], put=[put(other, 160, 8)]),
+            sheet(self.books, "482135", 5, put=[put(other, 90, 22)])])
+        self.assertEqual(self.reasons(result), [(1, "번호가 제자리가 아님"), (2, "번호가 제자리가 아님"), (3, "두 번호가 다름")])
+        self.assertEqual(result["books"], {})
+
+    def test_딴_자리에_같은_번호가_또_있어도_쪽을_뒤집지_않는다(self):
+        result = self.once("again", [sheet(self.books, "482135", 4, put=[put(page_number("482135", 4), 160, 8)])])
+        self.assertEqual(self.state(result, "482135")[4], ("found", 1, 0))
+
+    def test_내용이_거의_없는_쪽이_말없이_빠지지_않는다(self):
+        pencil = dict(size=12, gray=.6)
+        result = self.once("nearly_blank", [
+            sheet(self.books, "482135", 3, bare=True, put=[put(page_number("482135", 3), 162, 8)]),
+            sheet(self.books, "482135", 4, bare=True, put=[put("3", 40, 100, **pencil)]),
+            sheet(self.books, "482135", 5, bare=True, put=[put("x = 3", 40, 100, **pencil)]),
+            sheet(self.books, "482135", 6, blank=True)])
+        self.assertEqual(self.state(result, "482135")[3], ("found", 1, 0))
+        self.assertEqual((self.reasons(result), result["blank"]), ([(2, "번호를 못 읽음"), (3, "번호를 못 읽음")], [4]))
+
+    def test_뒷면에_비친_번호를_이_쪽의_번호로_받지_않는다(self):
+        result = self.once("through", [sheet(self.books, "482135", n, blank=True, through=t) for n, t in ((4, .15), (5, .3), (4, .6), (5, .6), (5, .9))])
+        self.assertEqual(result["books"], {})
+
+    def test_빈_쪽으로_본_것도_모아_두고_손으로_되돌린다(self):
+        self.assertEqual(self.truth("blank"), [None])
+        result = split(self.scan, f"{self.tmp}/out6", self.books, ["5=482135-04/180", "8=drop"])
+        self.assertEqual((self.state(result, "482135")[4], result["blank"]), (("found", 5, 180), []))
+
+    def test_모두_빈_쪽이거나_모두_사람이_볼_쪽이어도_끝난다(self):
+        blank = self.once("all_blank", [sheet(self.books, "482135", n, blank=True) for n in (2, 3)])
+        self.assertEqual((blank["books"], blank["review"], blank["blank"]), ({}, [], [1, 2]))
+        self.assertEqual(sorted(os.listdir(f"{self.tmp}/all_blank")), ["blank.pdf", "result.json"])
+        review = self.once("all_review", [sheet(self.books, "482135", n, cut=[1, 1]) for n in (2, 3)])
+        self.assertEqual((review["books"], len(review["review"]), review["blank"]), ({}, 2, []))
+        self.assertEqual(sorted(os.listdir(f"{self.tmp}/all_review")), ["result.json", "review.pdf"])
+
+    def test_손으로_180을_적으면_바로_세워_담고_이미_있는_쪽이면_사람에게_넘긴다(self):
+        b, lost = self.books, dict(cut=[1, 1])
+        self.once("by_hand", [sheet(b, "482135", 4, flip=True, **lost), sheet(b, "482135", 5), sheet(b, "482135", 6, **lost)])
+        result = split(f"{self.tmp}/by_hand.pdf", f"{self.tmp}/by_hand2", b, ["1=482135-04/180", "3=482135-05"])
+        self.assertEqual(json.loads(run("fakebook", "truth", f"{self.tmp}/by_hand2/482135.pdf")), ["482135-04"])   # 거꾸로면 읽히지 않는다
+        self.assertEqual(self.reasons(result), [(2, "같은 쪽이 두 번"), (3, "같은 쪽이 두 번")])
+
+    def test_손으로_정한_것이_겹치면_멈춘다(self):
+        for hand in (["9=482135-08", "09=drop"], ["1=482135-08", "9=482135-08"]):
+            with self.assertRaisesRegex(SystemExit, "두 번"):
+                split(self.scan, f"{self.tmp}/out7", self.books, hand)
+
+    def test_번호_목록이_손상됐으면_멈춘다(self):
+        damage = {
+            "번호가 남의 목록에": lambda mine, other: (mine[:2] + mine[3:], other[:-1] + [mine[2], "end"]),
+            "뒤가 잘림": lambda mine, other: (mine[:3], other),
+            "차례가 바뀜": lambda mine, other: (mine[1::-1] + mine[2:], other),
+            "비었음": lambda mine, other: ([], other),
+            "검사 숫자가 틀림": lambda mine, other: ([mine[0][:-1] + str((int(mine[0][-1]) + 1) % 10)] + mine[1:], other)}
+        for k, (name, change) in enumerate(damage.items()):
+            books = shutil.copytree(self.books, f"{self.tmp}/damaged{k}")
+            paths = [f"{books}/{b}.txt" for b in ("482135", "517204")]
+            lists = []
+            for path in paths:
+                with open(path) as f:
+                    lists.append(f.read().split())
+            for path, L in zip(paths, change(*lists)):
+                with open(path, "w") as f:
+                    f.write("\n".join(L))
+            with self.subTest(name), self.assertRaisesRegex(SystemExit, "482135.txt"):
+                split(self.scan, f"{self.tmp}/out8", books)
+
+    def test_모든_스캔_쪽이_꼭_한_곳에_있어야_한다(self):
+        check_places(self.result, 10)
+        for spoil in (lambda r: r["blank"].clear(), lambda r: r["dropped"].append(2)):
+            result = copy.deepcopy(self.result)
+            spoil(result)
+            with self.assertRaisesRegex(SystemExit, "한 곳에"):
+                check_places(result, 10)
+
+    def test_읽은_스캔의_지문을_남긴다(self):
+        with open(self.scan, "rb") as f:
+            self.assertEqual(self.result["sha256"], hashlib.sha256(f.read()).hexdigest())
 
     def test_사람이_정해_주면_그대로_넣는다(self):
         result = split(self.scan, f"{self.tmp}/out2", self.books, ["1=drop", "8=drop", "9=482135-08"])
@@ -101,6 +201,21 @@ class Mixed(unittest.TestCase):
         result = split(mimic(f"{self.tmp}/corner.pdf", [sheet(b, "482135", 2), sheet(b, "482135", 3, cut=[1, 0]), sheet(b, "482135", 4, cut=[0, 1])]), f"{self.tmp}/out4", b)
         self.assertEqual([p["scan"] for p in result["books"]["482135"][:3]], [1, 2, 3])
         self.assertEqual(result["one_corner"], [2, 3])
+
+    def test_한_구석만_읽힌_쪽이_앞뒤와_책이_다르거나_겹치면_표시한다(self):
+        b = self.books   # 3은 앞뒤가 모두 다른 책, 5는 앞이 같은 책, 6·7은 같은 쪽
+        result = self.once("alone", [
+            sheet(b, "482135", 2), sheet(b, "482135", 3), sheet(b, "517204", 4, cut=[1, 0]), sheet(b, "482135", 5),
+            sheet(b, "482135", 6, cut=[0, 1]), sheet(b, "517204", 5), sheet(b, "517204", 5, cut=[1, 0])])
+        self.assertEqual((result["one_corner"], result["check"]), ([3, 5, 7], [3]))
+        self.assertEqual(self.reasons(result), [(6, "같은 쪽이 두 번"), (7, "같은 쪽이 두 번(한 구석만 읽힘)")])
+        fixed = split(f"{self.tmp}/alone.pdf", f"{self.tmp}/alone2", b, ["3=482135-04", "7=drop"])   # 표시한 쪽은 손으로 바꿀 수 있다
+        self.assertEqual((self.state(fixed, "482135")[4], self.state(fixed, "517204")[4][0]), (("found", 3, 0), "missing"))
+
+    def test_경로에_같음표가_있어도_손_지정으로_보지_않는다(self):
+        scan = shutil.copy(self.scan, f"{self.tmp}/a=b.pdf")
+        subprocess.run(["python3", "-B", f"{HERE}/split.py", scan, f"{self.tmp}/c=d", self.books, "9=482135-08"], check=True, capture_output=True)
+        self.assertTrue(os.path.exists(f"{self.tmp}/c=d/result.json"))
 
     def test_통째로_없는_책을_알린다(self):
         text = io.StringIO()

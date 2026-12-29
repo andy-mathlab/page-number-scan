@@ -2,7 +2,7 @@
 
   python3 stamp.py 원본.pdf 482135 [books]
 
-books/482135.pdf(찍은 책)와 books/482135.txt(찍은 번호)가 생긴다. split.py가 .txt를 읽으니 지우지 않는다.
+books/482135.pdf(찍은 책)와 books/482135.txt(찍은 번호)가 생긴다. split.py가 .txt를 읽으니 지우거나 고치지 않는다.
 한 부마다 다른 책 번호를 써야 스캔을 부별로 가를 수 있다."""
 import os
 import subprocess
@@ -11,6 +11,11 @@ import sys
 from number import page_number
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def number_list(book, pages):
+    """번호 목록 파일의 줄들. 끝의 end는 파일이 잘리지 않았다는 표시다"""
+    return [page_number(book, n) for n in range(2, pages + 1)] + ["end"]
 
 
 def stamp(src, book, books="books"):
@@ -25,7 +30,7 @@ def stamp(src, book, books="books"):
         sys.exit(r.stdout.strip() or r.stderr.strip())
     pages = int(r.stdout)
     with open(txt, "w") as f:
-        f.writelines(page_number(book, n) + "\n" for n in range(2, pages + 1))
+        f.writelines(line + "\n" for line in number_list(book, pages))
     return pdf
 
 

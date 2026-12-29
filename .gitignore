@@ -5,3 +5,5 @@ mimic
 fakebook
 __pycache__/
 .DS_Store
+# 인쇄한 책과 찍은 번호. 공개 저장소에 올리지 않는다
+books/
